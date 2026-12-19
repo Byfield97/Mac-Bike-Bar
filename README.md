@@ -7,9 +7,17 @@ A tiny animated bicycle for the macOS menu bar. Single-file Swift app (`BikeBar.
 - Power-aware: pre-rendered Core Animation frames, pauses when hidden/asleep/locked or Reduce Motion is on, halves frame rate in Low Power Mode
 - Single instance only
 
+## Install
+
+Requires Xcode Command Line Tools (`xcode-select --install`). One line:
+
+```sh
+git clone https://github.com/Byfield97/Mac-Bike-Bar.git && cd Mac-Bike-Bar && chmod +x build.sh && ./build.sh && open BikeBar.app
+```
+
 ## Build
 
-Requires Xcode Command Line Tools (`xcode-select --install`).
+From a checkout of this repo:
 
 ```sh
 ./build.sh
