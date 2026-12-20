@@ -8,6 +8,11 @@ A tiny animated bicycle for the macOS menu bar. Single-file Swift app (`BikeBar.
 
 - Left-click: ding the bell and pause/resume (paused state persists across launches)
 - Right-click: Bicycle Style (Classic, Road, MTB, Aluminum, Front-Load Cargo, Long-Tail Cargo, Tarran T1 Pro, Univega Gran Turismo), Companions (front-load styles), Launch at Login, Quit
+Various Bicycle Types:
+<img width="720" alt="bikebar-showcase-light" src="https://github.com/user-attachments/assets/8a6ce21f-b6b1-4f5c-9d0b-89c29b0fa62e#gh-light-mode-only" />
+<img width="720" alt="bikebar-showcase-dark" src="https://github.com/user-attachments/assets/d3a97068-1306-4050-8fd5-042fa1679fd0#gh-dark-mode-only" />
+
+
 - Power-aware: pre-rendered Core Animation frames, pauses when hidden/asleep/locked or Reduce Motion is on, halves frame rate in Low Power Mode
 - Single instance only
 
