@@ -2,6 +2,10 @@
 
 A tiny animated bicycle for the macOS menu bar. Single-file Swift app (`BikeBar.swift`), no dependencies.
 
+<img width="304" height="165" alt="BikeBar Univega" src="https://github.com/user-attachments/assets/e1356004-fdcb-4f90-9025-940578eea3b8" />
+<img width="304" height="152" alt="BikeBar Tarran" src="https://github.com/user-attachments/assets/28c14922-a9c4-4e59-b5e9-eb9f066125ce" />
+<img width="304" height="163" alt="BikeBar classic" src="https://github.com/user-attachments/assets/96c91303-e48e-49ad-a62d-77a1eb72989c" />
+
 - Left-click: ding the bell and pause/resume (paused state persists across launches)
 - Right-click: Bicycle Style (Classic, Road, MTB, Aluminum, Front-Load Cargo, Long-Tail Cargo, Tarran T1 Pro, Univega Gran Turismo), Companions (front-load styles), Launch at Login, Quit
 - Power-aware: pre-rendered Core Animation frames, pauses when hidden/asleep/locked or Reduce Motion is on, halves frame rate in Low Power Mode
@@ -25,7 +29,3 @@ open BikeBar.app
 ```
 
 Version 1.1 (2026-12-19): Reduce Motion support, single-instance guard, persisted paused state, richer VoiceOver label/value.
-
-<img width="304" height="165" alt="BikeBar Univega" src="https://github.com/user-attachments/assets/e1356004-fdcb-4f90-9025-940578eea3b8" />
-<img width="304" height="152" alt="BikeBar Tarran" src="https://github.com/user-attachments/assets/28c14922-a9c4-4e59-b5e9-eb9f066125ce" />
-<img width="304" height="163" alt="BikeBar classic" src="https://github.com/user-attachments/assets/96c91303-e48e-49ad-a62d-77a1eb72989c" />
