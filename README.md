@@ -59,5 +59,5 @@ To regenerate `AppIcon.icns` from a custom square PNG (ideally 1024×1024) and r
 
 ## Changelog
 
-- **Version 1.1 (build 2, 2026-12-21)**: Xtracycle-style Long-Tail Cargo redesign; expanded Cargo & Companions (Dog, Cat, Dog & Cat, Kid with Hooptie rail, Groceries, Cargo Boxes) across both Long-Tail Cargo and Tarran T1 Pro; right-click Pause/Resume and Mute Bell controls; Univega fender/basket and Tarran landing gear geometry refinements; single-pass launch rasterization, seamless phase across appearance/scale changes, Auto Layout centering, and cleaner Reduce Motion handling.
+- **Version 1.2 (2026-12-21)**: Xtracycle-style Long-Tail Cargo redesign; expanded Cargo & Companions (Dog, Cat, Dog & Cat, Kid with Hooptie rail, Groceries, Cargo Boxes) across both Long-Tail Cargo and Tarran T1 Pro; removed Aluminum and generic Front-Load Cargo styles; right-click Pause/Resume and Mute Bell controls; Univega fender/basket and Tarran landing gear geometry refinements; single-pass launch rasterization, seamless phase across appearance/scale changes, Auto Layout centering, and cleaner Reduce Motion handling.
 - **Version 1.1 (2026-12-19)**: Reduce Motion support, single-instance guard, persisted paused state, richer VoiceOver label/value.
