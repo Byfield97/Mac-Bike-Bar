@@ -10,7 +10,9 @@ cd "$(dirname "$0")"
 SRC="${1:-AppIcon.png}"
 [ -f "$SRC" ] || { echo "Can't find $SRC" >&2; exit 1; }
 
-SET="$(mktemp -d)/AppIcon.iconset"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+SET="$TMP_DIR/AppIcon.iconset"
 mkdir -p "$SET"
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$SRC" --out "$SET/icon_${size}x${size}.png" >/dev/null
@@ -18,7 +20,6 @@ for size in 16 32 128 256 512; do
     sips -z "$double" "$double" "$SRC" --out "$SET/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$SET" -o AppIcon.icns
-rm -rf "$(dirname "$SET")"
 
 echo "Wrote AppIcon.icns"
 ./build.sh

@@ -4,7 +4,8 @@ import ServiceManagement
 
 // BikeBar — a tiny animated bicycle for the macOS menu bar.
 // Left-click: ding the bell and pause/resume the animation.
-// Right-click (or control-click): menu with Bicycle Style, Launch at Login, and Quit.
+// Right-click (or control-click): menu with Bicycle Style, Cargo & Companions,
+// Pause/Resume, Mute Bell, Launch at Login, and Quit.
 //
 // Power notes: the animation is a short loop of frames rasterised lazily for
 // the active bicycle style, display scale, and menu bar appearance, then handed
@@ -21,8 +22,6 @@ enum BikeStyle: String, CaseIterable {
     case classic = "classic"
     case road = "road"
     case mtb = "mtb"
-    case aluminum = "aluminum"
-    case frontLoadCargo = "frontLoadCargo"
     case longTailCargo = "longTailCargo"
     case tarranT1Pro = "tarranT1Pro"
     case univegaGranTurismo = "univegaGranTurismo"
@@ -32,8 +31,6 @@ enum BikeStyle: String, CaseIterable {
         case .classic: return "Classic"
         case .road: return "Road Bike"
         case .mtb: return "MTB"
-        case .aluminum: return "Aluminum"
-        case .frontLoadCargo: return "Front-Load Cargo"
         case .longTailCargo: return "Long-Tail Cargo"
         case .tarranT1Pro: return "Tarran T1 Pro"
         case .univegaGranTurismo: return "Univega Gran Turismo"
@@ -45,10 +42,10 @@ enum BikeStyle: String, CaseIterable {
 
     var designSize: NSSize {
         switch self {
-        case .classic, .road, .aluminum: return NSSize(width: 30, height: 18)
+        case .classic, .road: return NSSize(width: 30, height: 18)
         case .mtb: return NSSize(width: 32, height: 18)
         case .longTailCargo: return NSSize(width: 36, height: 18)
-        case .frontLoadCargo, .tarranT1Pro: return NSSize(width: 38, height: 18)
+        case .tarranT1Pro: return NSSize(width: 38, height: 18)
         case .univegaGranTurismo: return NSSize(width: 34, height: 18)
         }
     }
@@ -63,9 +60,9 @@ enum BikeStyle: String, CaseIterable {
     /// The Tarran T1 Pro deploys its Dynamic Dualdrive landing gear when stopped.
     var hasLandingGear: Bool { self == .tarranT1Pro }
 
-    /// Only front-load cargo bikes have a front cargo box for companions.
+    /// Cargo bikes support companions and cargo loads.
     var supportsCompanion: Bool {
-        self == .frontLoadCargo || self == .tarranT1Pro
+        self == .longTailCargo || self == .tarranT1Pro
     }
 }
 
@@ -75,6 +72,8 @@ enum BikeCompanion: String, CaseIterable {
     case cat = "cat"
     case dogAndCat = "dogAndCat"
     case kid = "kid"
+    case groceries = "groceries"
+    case cargoBoxes = "cargoBoxes"
 
     var displayName: String {
         switch self {
@@ -83,6 +82,8 @@ enum BikeCompanion: String, CaseIterable {
         case .cat: return "Cat"
         case .dogAndCat: return "Dog & Cat"
         case .kid: return "Kid"
+        case .groceries: return "Groceries"
+        case .cargoBoxes: return "Cargo Boxes"
         }
     }
 }
@@ -91,14 +92,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let styleDefaultsKey = "BikeStyle"
     private static let companionDefaultsKey = "BikeCompanion"
     private static let pausedDefaultsKey = "BikePaused"
+    private static let mutedDefaultsKey = "BikeBellMuted"
+    private static let horizontalPadding: CGFloat = 8
 
     private var statusItem: NSStatusItem!
     private var bikeStyle: BikeStyle = .classic
     private var companion: BikeCompanion = .none
-    private let bikeView = BikeView(frame: NSRect(origin: .zero, size: BikeStyle.classic.size))
+    private let bikeView = BikeView(frame: .zero)
+    private var bikeWidthConstraint: NSLayoutConstraint?
+    private var bikeHeightConstraint: NSLayoutConstraint?
     private weak var observedWindow: NSWindow?
 
-    private var paused = false          // toggled by clicking
+    private var paused = false          // toggled by clicking or menu
+    private var bellMuted = false       // toggled via right-click menu
     private var screensAwake = true     // displays are powered on
     private var systemAwake = true      // system is not sleeping
     private var sessionActive = true    // our login session is active
@@ -127,23 +133,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             companion = restoredCompanion
         }
         paused = UserDefaults.standard.bool(forKey: Self.pausedDefaultsKey)
+        bellMuted = UserDefaults.standard.bool(forKey: Self.mutedDefaultsKey)
 
         // Fixed length for the chosen style so the menu bar never re-lays itself out while animating.
-        statusItem = NSStatusBar.system.statusItem(withLength: bikeStyle.size.width + 10)
+        statusItem = NSStatusBar.system.statusItem(withLength: bikeStyle.size.width + Self.horizontalPadding)
         if let button = statusItem.button {
             button.target = self
             button.action = #selector(clicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.toolTip = paused ? "BikeBar — click to ding and resume" : "BikeBar — click to ding and pause"
-            button.setAccessibilityLabel("BikeBar")
-            bikeView.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+
+            // Pre-configure style & companion before attaching so the first window
+            // attach only rasterizes frames once for the saved style.
+            bikeView.configure(style: bikeStyle, companion: companion)
+            bikeView.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(bikeView)
+
+            let widthConstraint = bikeView.widthAnchor.constraint(equalToConstant: bikeStyle.size.width)
+            let heightConstraint = bikeView.heightAnchor.constraint(equalToConstant: bikeStyle.size.height)
+            bikeWidthConstraint = widthConstraint
+            bikeHeightConstraint = heightConstraint
+            NSLayoutConstraint.activate([
+                bikeView.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                bikeView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                widthConstraint,
+                heightConstraint,
+            ])
+
             bikeView.onWindowChanged = { [weak self] window in
                 self?.observeOcclusion(of: window)
             }
-            button.addSubview(bikeView)
-            bikeView.setCompanion(companion)
-            applyStyle(bikeStyle, persist: false)
-            observeOcclusion(of: button.window)
+            observeOcclusion(of: button.window, updateAnimation: false)
         }
 
         // Stop animating when nobody can see it; halve the rate in Low Power Mode.
@@ -189,19 +208,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.set(style.rawValue, forKey: Self.styleDefaultsKey)
         }
 
-        let targetLength = style.size.width + 8
+        let targetLength = style.size.width + Self.horizontalPadding
         statusItem.length = targetLength
-        if let button = statusItem.button {
-            let buttonHeight = button.bounds.height > 0 ? button.bounds.height : NSStatusBar.system.thickness
-            bikeView.frame = NSRect(
-                x: ((targetLength - style.size.width) / 2).rounded(),
-                y: ((buttonHeight - style.size.height) / 2).rounded(),
-                width: style.size.width,
-                height: style.size.height
-            )
-        }
+        bikeWidthConstraint?.constant = style.size.width
+        bikeHeightConstraint?.constant = style.size.height
         bikeView.setStyle(style)
-        updateAccessibility()
+        updateAccessibilityAndTooltip()
     }
 
     private var lowPowerMode: Bool {
@@ -215,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window.occlusionState.contains(.visible)
     }
 
-    private func observeOcclusion(of window: NSWindow?) {
+    private func observeOcclusion(of window: NSWindow?, updateAnimation shouldUpdate: Bool = true) {
         guard window !== observedWindow else { return }
         let center = NotificationCenter.default
         if let old = observedWindow {
@@ -227,24 +239,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                name: NSWindow.didChangeOcclusionStateNotification,
                                object: window)
         }
-        updateAnimation()
+        if shouldUpdate {
+            updateAnimation()
+        }
     }
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
-    private func updateAccessibility() {
+    private func updateAccessibilityAndTooltip() {
         guard let button = statusItem?.button else { return }
-        button.setAccessibilityLabel("BikeBar, \(bikeStyle.displayName)")
-        button.setAccessibilityValue(paused ? "Paused" : (reduceMotion ? "Paused, Reduce Motion on" : "Animating"))
+        if bikeStyle.supportsCompanion && companion != .none {
+            button.setAccessibilityLabel("BikeBar, \(bikeStyle.displayName) with \(companion.displayName)")
+        } else {
+            button.setAccessibilityLabel("BikeBar, \(bikeStyle.displayName)")
+        }
+        if reduceMotion {
+            button.setAccessibilityValue("Paused, Reduce Motion on")
+            button.toolTip = bellMuted
+                ? "BikeBar — Reduce Motion on (bell muted)"
+                : "BikeBar — click to ding (Reduce Motion on)"
+        } else if paused {
+            button.setAccessibilityValue("Paused")
+            button.toolTip = bellMuted
+                ? "BikeBar — click to resume"
+                : "BikeBar — click to ding and resume"
+        } else {
+            button.setAccessibilityValue("Animating")
+            button.toolTip = bellMuted
+                ? "BikeBar — click to pause"
+                : "BikeBar — click to ding and pause"
+        }
     }
 
     private func updateAnimation() {
         let shouldRun = !paused && !reduceMotion && screensAwake && systemAwake && sessionActive && !screenLocked && itemVisible
         let fps = lowPowerMode ? lowPowerFramesPerSecond : framesPerSecond
         bikeView.setAnimation(running: shouldRun, paused: paused || reduceMotion, framesPerSecond: fps)
-        updateAccessibility()
+        updateAccessibilityAndTooltip()
     }
 
     @objc private func screensDidSleep() {
@@ -295,15 +328,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         ding()
+        guard !reduceMotion else { return }
         paused.toggle()
         UserDefaults.standard.set(paused, forKey: Self.pausedDefaultsKey)
-        sender.toolTip = paused
-            ? "BikeBar — click to ding and resume"
-            : "BikeBar — click to ding and pause"
         updateAnimation()
     }
 
     private func ding() {
+        guard !bellMuted else { return }
         if bellSound == nil || bellSoundStyle != bikeStyle {
             bellSound = NSSound(data: makeBellWAV(for: bikeStyle))
             bellSoundStyle = bikeStyle
@@ -315,6 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
+        menu.autoenablesItems = false
 
         let styleMenu = NSMenu()
         for style in BikeStyle.allCases {
@@ -345,19 +378,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 item.state = (option == companion) ? .on : .off
                 companionMenu.addItem(item)
             }
-            let companionRoot = NSMenuItem(title: "Companions", action: nil, keyEquivalent: "")
+            let companionRoot = NSMenuItem(title: "Cargo & Companions", action: nil, keyEquivalent: "")
             companionRoot.submenu = companionMenu
             menu.addItem(companionRoot)
         } else {
-            menu.autoenablesItems = false
             let disabledCompanion = NSMenuItem(
-                title: "Companions (Front-Load Only)",
+                title: "Cargo & Companions (Cargo Bikes Only)",
                 action: nil,
                 keyEquivalent: ""
             )
             disabledCompanion.isEnabled = false
             menu.addItem(disabledCompanion)
         }
+        menu.addItem(.separator())
+
+        if reduceMotion {
+            let pauseItem = NSMenuItem(
+                title: "Paused (Reduce Motion On)",
+                action: nil,
+                keyEquivalent: ""
+            )
+            pauseItem.isEnabled = false
+            menu.addItem(pauseItem)
+        } else {
+            let pauseItem = NSMenuItem(
+                title: paused ? "Resume" : "Pause",
+                action: #selector(togglePausedFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            pauseItem.target = self
+            menu.addItem(pauseItem)
+        }
+
+        let muteItem = NSMenuItem(
+            title: "Mute Bell",
+            action: #selector(toggleMuteBell(_:)),
+            keyEquivalent: ""
+        )
+        muteItem.target = self
+        muteItem.state = bellMuted ? .on : .off
+        menu.addItem(muteItem)
         menu.addItem(.separator())
 
         if #available(macOS 13.0, *) {
@@ -399,6 +459,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         companion = chosen
         UserDefaults.standard.set(chosen.rawValue, forKey: Self.companionDefaultsKey)
         bikeView.setCompanion(chosen)
+        updateAccessibilityAndTooltip()
+    }
+
+    @objc private func togglePausedFromMenu(_ sender: NSMenuItem) {
+        guard !reduceMotion else { return }
+        paused.toggle()
+        UserDefaults.standard.set(paused, forKey: Self.pausedDefaultsKey)
+        updateAnimation()
+    }
+
+    @objc private func toggleMuteBell(_ sender: NSMenuItem) {
+        bellMuted.toggle()
+        UserDefaults.standard.set(bellMuted, forKey: Self.mutedDefaultsKey)
+        if bellMuted {
+            bellSound?.stop()
+            bellSound = nil
+            bellSoundStyle = nil
+        }
+        updateAccessibilityAndTooltip()
     }
 
     @available(macOS 13.0, *)
@@ -488,52 +567,50 @@ final class BikeView: NSView {
         // While Core Animation owns the layer, touching `contents` every layout
         // pass only generates extra commits. Rebuild/apply only when the
         // raster cache is actually stale (appearance, scale, style).
-        if rebuildFramesIfNeeded() {
-            applyLayerState(forceRestartAnimation: isAnimating)
-        }
+        refreshFramesPreservingPhase()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         onWindowChanged?(window)
-        if rebuildFramesIfNeeded() {
-            applyLayerState(forceRestartAnimation: isAnimating)
-        }
+        refreshFramesPreservingPhase()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         cachedInkColor = nil
-        if rebuildFramesIfNeeded() {
-            applyLayerState(forceRestartAnimation: isAnimating)
-        }
+        refreshFramesPreservingPhase()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if rebuildFramesIfNeeded() {
-            applyLayerState(forceRestartAnimation: isAnimating)
-        }
+        refreshFramesPreservingPhase()
     }
 
     // Let clicks fall through to the status bar button.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func setStyle(_ newStyle: BikeStyle) {
-        if isAnimating {
-            currentFrameIndex = currentDisplayedFrameIndex()
-        }
+    /// Sets initial style and companion before the view enters a window so launch
+    /// only rasterizes frames once.
+    func configure(style newStyle: BikeStyle, companion newCompanion: BikeCompanion) {
         style = newStyle
-        if rebuildFramesIfNeeded() {
-            applyLayerState(forceRestartAnimation: isAnimating)
-        }
+        companion = newCompanion
+    }
+
+    func setStyle(_ newStyle: BikeStyle) {
+        style = newStyle
+        refreshFramesPreservingPhase()
     }
 
     func setCompanion(_ newCompanion: BikeCompanion) {
+        companion = newCompanion
+        refreshFramesPreservingPhase()
+    }
+
+    private func refreshFramesPreservingPhase() {
         if isAnimating {
             currentFrameIndex = currentDisplayedFrameIndex()
         }
-        companion = newCompanion
         if rebuildFramesIfNeeded() {
             applyLayerState(forceRestartAnimation: isAnimating)
         }
@@ -682,7 +759,8 @@ final class BikeView: NSView {
 
 // MARK: - Bicycle Rendering
 
-private let bikeBitmapColorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()
+private let bikeBitmapColorSpace: CGColorSpace =
+    CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 private let bikeBitmapInfo: UInt32 =
     CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
 
@@ -721,7 +799,7 @@ private func drawBikeIntoContext(
 ) {
     let totalScale = CGFloat(scale) * BikeStyle.graphicScale
     ctx.scaleBy(x: totalScale, y: totalScale)
-    ctx.translateBy(x: 0, y: -0.2)
+    ctx.translateBy(x: 0, y: 0.15)
 
     switch style {
     case .classic:
@@ -730,15 +808,11 @@ private func drawBikeIntoContext(
         drawRoadBike(in: ctx, wheelAngle: wheelAngle, crankAngle: crankAngle)
     case .mtb:
         drawMTBBike(in: ctx, wheelAngle: wheelAngle, crankAngle: crankAngle)
-    case .aluminum:
-        drawAluminumBike(in: ctx, wheelAngle: wheelAngle, crankAngle: crankAngle)
-    case .frontLoadCargo:
-        drawFrontLoadCargoBike(in: ctx, wheelAngle: wheelAngle, crankAngle: crankAngle)
+    case .longTailCargo:
+        drawLongTailCargoBike(in: ctx, wheelAngle: wheelAngle, crankAngle: crankAngle)
         if companion != .none {
             drawCompanion(in: ctx, companion: companion, style: style, progress: progress)
         }
-    case .longTailCargo:
-        drawLongTailCargoBike(in: ctx, wheelAngle: wheelAngle, crankAngle: crankAngle)
     case .univegaGranTurismo:
         drawUnivegaGranTurismoBike(in: ctx, wheelAngle: wheelAngle, crankAngle: crankAngle)
     case .tarranT1Pro:
@@ -1005,221 +1079,54 @@ private func drawMTBBike(in ctx: CGContext, wheelAngle: CGFloat, crankAngle: CGF
     drawDrivetrain(in: ctx, bottomBracket: bb, crankAngle: crankAngle, crankLength: 3.1)
 }
 
-/// 4. Aluminum — chunky oversized hydroformed alloy tubes & straight-blade fork.
-private func drawAluminumBike(in ctx: CGContext, wheelAngle: CGFloat, crankAngle: CGFloat) {
-    let rear = CGPoint(x: 6.5, y: 6.5)
-    let front = CGPoint(x: 23.5, y: 6.5)
-    let bb = CGPoint(x: 13.6, y: 6.5)
-    let seatCluster = CGPoint(x: 11.5, y: 12.5)
-    let headTop = CGPoint(x: 20.5, y: 13.6)
-    let headBot = CGPoint(x: 21.0, y: 11.8)
-
-    drawWheel(in: ctx, hub: rear, radius: 5.2, tyreWidth: 1.25, angle: wheelAngle)
-    drawWheel(in: ctx, hub: front, radius: 5.2, tyreWidth: 1.25, angle: wheelAngle)
-
-    // Slimmer rear stays for classic alloy contrast.
-    ctx.setLineWidth(1.1)
-    ctx.move(to: rear)
-    ctx.addLine(to: bb)
-    ctx.move(to: rear)
-    ctx.addLine(to: seatCluster)
-    ctx.strokePath()
-
-    // Signature oversized hydroformed main tubes and straight alloy fork.
-    strokeLine(ctx, bb, headBot, width: 2.15)
-    strokeLine(ctx, seatCluster, headTop, width: 1.8)
-    strokeLine(ctx, bb, seatCluster, width: 1.65)
-    strokeLine(ctx, headTop, headBot, width: 1.75)
-    strokeLine(ctx, headBot, front, width: 1.55)
-
-    // Seat post + saddle.
-    strokeLine(ctx, seatCluster, CGPoint(x: 10.9, y: 15.0), width: 1.05)
-    strokeLine(ctx, CGPoint(x: 9.2, y: 15.2), CGPoint(x: 12.6, y: 15.2), width: 1.45)
-
-    // Sporty flat bar.
-    strokeLine(ctx, headTop, CGPoint(x: 20.2, y: 15.4), width: 1.1)
-    strokeLine(ctx, CGPoint(x: 20.2, y: 15.4), CGPoint(x: 22.5, y: 15.4), width: 1.3)
-
-    drawDrivetrain(in: ctx, bottomBracket: bb, crankAngle: crankAngle, crankLength: 3.1)
-}
-
-/// 5. Front-Load Cargo (bakfiets / Bullitt) — front cargo bin & smaller fast-spinning front wheel.
-private func drawFrontLoadCargoBike(in ctx: CGContext, wheelAngle: CGFloat, crankAngle: CGFloat) {
-    let rear = CGPoint(x: 6.3, y: 6.3)
-    let front = CGPoint(x: 33.2, y: 5.0)
-    let bb = CGPoint(x: 13.2, y: 6.3)
-    let seatCluster = CGPoint(x: 11.4, y: 12.2)
-    let steerBase = CGPoint(x: 18.2, y: 6.3)
-    let steerTop = CGPoint(x: 17.2, y: 14.8)
-    let frontHeadTop = CGPoint(x: 29.6, y: 9.2)
-    let frontHeadBot = CGPoint(x: 30.0, y: 6.3)
-
-    // Smaller front wheel spins 1.25× faster (-2.5π per loop, seamless with 4 symmetric spokes).
-    drawWheel(in: ctx, hub: rear, radius: 5.0, tyreWidth: 1.3, angle: wheelAngle)
-    drawWheel(in: ctx, hub: front, radius: 3.7, tyreWidth: 1.25, angle: wheelAngle * 1.25)
-
-    // Rear triangle + low step-through & steering column.
-    ctx.setLineWidth(1.2)
-    ctx.move(to: rear)
-    ctx.addLine(to: bb)
-    ctx.addLine(to: seatCluster)
-    ctx.addLine(to: rear)
-    ctx.move(to: seatCluster)
-    ctx.addLine(to: CGPoint(x: 17.7, y: 10.6))
-    ctx.move(to: steerBase)
-    ctx.addLine(to: steerTop)
-    ctx.strokePath()
-
-    // Heavy lower cargo boom + front head tube & fork.
-    strokeLine(ctx, bb, frontHeadBot, width: 1.55)
-    strokeLine(ctx, frontHeadTop, frontHeadBot, width: 1.25)
-    strokeLine(ctx, frontHeadBot, front, width: 1.2)
-
-    // Front cargo box (angled bakfiets profile) with side slat.
-    ctx.setLineWidth(1.2)
-    ctx.move(to: CGPoint(x: 18.4, y: 6.6))
-    ctx.addLine(to: CGPoint(x: 18.0, y: 12.3))
-    ctx.addLine(to: CGPoint(x: 30.1, y: 11.5))
-    ctx.addLine(to: CGPoint(x: 28.8, y: 6.6))
-    ctx.closePath()
-    ctx.strokePath()
-    strokeLine(ctx, CGPoint(x: 18.2, y: 9.5), CGPoint(x: 29.4, y: 9.1), width: 0.75)
-
-    // Saddle and upright swept-back handlebars.
-    strokeLine(ctx, seatCluster, CGPoint(x: 10.8, y: 14.7), width: 1.0)
-    strokeLine(ctx, CGPoint(x: 9.1, y: 15.0), CGPoint(x: 12.6, y: 15.0), width: 1.5)
-    strokeLine(ctx, steerTop, CGPoint(x: 14.8, y: 15.3), width: 1.25)
-
-    drawDrivetrain(in: ctx, bottomBracket: bb, crankAngle: crankAngle, crankLength: 3.0)
-}
-
-/// 6. Long-Tail Cargo — stretched rear triangle with integrated rear cargo deck & rack.
+/// 4. Long-Tail Cargo — Xtracycle-style 26"/20" mullet cargo bike with
+/// fast-spinning 20" rear wheel, rear fender, swooping step-through frame,
+/// long low rear cargo deck, and lower running board.
 private func drawLongTailCargoBike(in ctx: CGContext, wheelAngle: CGFloat, crankAngle: CGFloat) {
-    let rear = CGPoint(x: 6.6, y: 6.1)
-    let front = CGPoint(x: 29.8, y: 6.1)
-    let bb = CGPoint(x: 19.0, y: 6.1)
-    let seatCluster = CGPoint(x: 17.2, y: 12.6)
-    let headTube = CGPoint(x: 26.6, y: 12.9)
+    let rear = CGPoint(x: 6.5, y: 5.1)
+    let front = CGPoint(x: 29.4, y: 6.2)
+    let bb = CGPoint(x: 18.8, y: 5.7)
+    let seatCluster = CGPoint(x: 17.0, y: 11.8)
+    let headTop = CGPoint(x: 26.2, y: 13.3)
+    let headBot = CGPoint(x: 26.8, y: 11.2)
 
-    drawWheel(in: ctx, hub: rear, radius: 4.8, tyreWidth: 1.35, angle: wheelAngle)
-    drawWheel(in: ctx, hub: front, radius: 4.8, tyreWidth: 1.35, angle: wheelAngle)
+    // Mullet wheels: stout 20" rear (1.25× speed, seamless with 4 spokes) + 26" front.
+    drawWheel(in: ctx, hub: rear, radius: 3.85, tyreWidth: 1.5, angle: wheelAngle * 1.25)
+    drawWheel(in: ctx, hub: front, radius: 4.95, tyreWidth: 1.3, angle: wheelAngle)
 
-    // Stretched main frame & fork.
-    ctx.setLineWidth(1.25)
-    ctx.move(to: rear)
-    ctx.addLine(to: bb)
-    ctx.addLine(to: seatCluster)
-    ctx.addLine(to: headTube)
-    ctx.addLine(to: bb)
-    ctx.move(to: headTube)
-    ctx.addLine(to: front)
-    ctx.strokePath()
-
-    // Long rear cargo deck + rack struts + side rail.
-    strokeLine(ctx, CGPoint(x: 2.2, y: 12.6), seatCluster, width: 1.45)
-    strokeLine(ctx, CGPoint(x: 3.4, y: 12.6), rear, width: 1.0)
-    strokeLine(ctx, CGPoint(x: 11.0, y: 12.6), CGPoint(x: 12.5, y: 6.1), width: 1.0)
-    strokeLine(ctx, CGPoint(x: 4.9, y: 9.6), CGPoint(x: 17.8, y: 9.6), width: 0.85)
-
-    // Seat post + saddle.
-    strokeLine(ctx, seatCluster, CGPoint(x: 16.7, y: 14.9), width: 1.0)
-    strokeLine(ctx, CGPoint(x: 15.0, y: 15.2), CGPoint(x: 18.4, y: 15.2), width: 1.5)
-
-    // Upright stem + commuter handlebar.
-    strokeLine(ctx, headTube, CGPoint(x: 26.0, y: 15.3), width: 1.05)
-    strokeLine(ctx, CGPoint(x: 26.0, y: 15.3), CGPoint(x: 28.2, y: 15.8), width: 1.3)
-
-    drawDrivetrain(in: ctx, bottomBracket: bb, crankAngle: crankAngle, crankLength: 3.0)
-}
-
-/// 8. Univega Gran Turismo — 1979 vintage sport-touring bike with long
-/// wheelbase, relaxed angles, drop bars, 700c Pasela-width tyres, hammered
-/// hammered fenders, fluttering safety flag, and Wald basket on a Jack rack.
-private func drawUnivegaGranTurismoBike(in ctx: CGContext, wheelAngle: CGFloat, crankAngle: CGFloat) {
-    let rear = CGPoint(x: 6.8, y: 6.4)
-    let front = CGPoint(x: 27.6, y: 6.4)
-    let bb = CGPoint(x: 15.2, y: 6.2)
-    let seatCluster = CGPoint(x: 12.4, y: 13.2)
-    let headTop = CGPoint(x: 23.4, y: 13.8)
-    let headBot = CGPoint(x: 24.0, y: 11.6)
-
-    // 700c wheels with plush Pasela Protite tyres.
-    drawWheel(in: ctx, hub: rear, radius: 5.4, tyreWidth: 1.4, angle: wheelAngle)
-    drawWheel(in: ctx, hub: front, radius: 5.4, tyreWidth: 1.4, angle: wheelAngle)
-
-    // Relaxed sport-touring diamond frame.
-    ctx.setLineWidth(1.15)
-    ctx.move(to: rear)
-    ctx.addLine(to: bb)
-    ctx.addLine(to: seatCluster)
-    ctx.addLine(to: rear)
-    ctx.move(to: seatCluster)
-    ctx.addLine(to: headTop)
-    ctx.addLine(to: headBot)
-    ctx.addLine(to: bb)
-    ctx.move(to: headBot)
-    ctx.addLine(to: front)
-    ctx.strokePath()
-
-    // Long seat post and broad touring saddle.
-    strokeLine(ctx, seatCluster, CGPoint(x: 11.4, y: 16.0), width: 0.95)
-    strokeLine(ctx, CGPoint(x: 9.2, y: 16.3), CGPoint(x: 13.4, y: 16.3), width: 1.45)
-
-    // Stem and classic rando-style drop bars.
-    ctx.setLineWidth(1.0)
-    ctx.move(to: headTop)
-    ctx.addLine(to: CGPoint(x: 23.0, y: 16.0))
-    ctx.addLine(to: CGPoint(x: 25.7, y: 16.0))
-    ctx.addArc(center: CGPoint(x: 25.7, y: 14.6), radius: 1.4,
-               startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: true)
-    ctx.addLine(to: CGPoint(x: 24.6, y: 13.2))
-    ctx.strokePath()
-
-    // Hammered fenders hugging both 700c wheels, Clay's signature touch.
-    ctx.setLineWidth(1.0)
-    ctx.addArc(center: rear, radius: 5.95, startAngle: .pi * 0.08,
+    // Rear wheel fender hugging the 20" tyre.
+    ctx.setLineWidth(0.8)
+    ctx.addArc(center: rear, radius: 4.95, startAngle: .pi * 0.14,
                endAngle: .pi * 0.92, clockwise: false)
     ctx.strokePath()
-    ctx.addArc(center: front, radius: 5.95, startAngle: .pi * 0.05,
-               endAngle: .pi * 0.95, clockwise: false)
-    ctx.strokePath()
-    // Fender stays down to the axles.
-    strokeLine(ctx, CGPoint(x: 1.6, y: 8.6), rear, width: 0.6)
-    strokeLine(ctx, CGPoint(x: 33.0, y: 8.4), front, width: 0.6)
 
-    // Safety flag on a whippy pole off the rear axle, fluttering in the
-    // breeze. Phase is tied to wheelAngle (2 cycles per loop) so the
-    // animation loop stays seamless; when paused it holds its pose.
-    let flutter = sin(wheelAngle * 2)
-    // Pennant trails backward, streaming behind the bike as it rides.
-    let flagTip = CGPoint(x: 0.5 - 0.3 * flutter, y: 15.95 + 0.45 * cos(wheelAngle * 2))
-    strokeLine(ctx, rear, CGPoint(x: 4.1 + 0.15 * flutter, y: 16.8), width: 0.65)
-    ctx.move(to: CGPoint(x: 4.1 + 0.15 * flutter, y: 16.8))
-    ctx.addLine(to: flagTip)
-    ctx.addLine(to: CGPoint(x: 4.4 + 0.1 * flutter, y: 14.9))
-    ctx.closePath()
-    ctx.fillPath()
+    // Swooping step-through main frame + front fork.
+    strokeLine(ctx, bb, headBot, width: 1.5)
+    strokeLine(ctx, CGPoint(x: 17.6, y: 9.8), headTop, width: 1.2)
+    strokeLine(ctx, bb, seatCluster, width: 1.4)
+    strokeLine(ctx, headTop, headBot, width: 1.35)
+    strokeLine(ctx, headBot, front, width: 1.25)
 
-    // Jack the Front Rack + Wald basket: wire trapezoid with vertical
-    // slats sitting on the rack platform above the front wheel.
-    strokeLine(ctx, CGPoint(x: 23.2, y: 12.4), CGPoint(x: 30.6, y: 12.4), width: 0.9)
-    strokeLine(ctx, CGPoint(x: 23.6, y: 12.4), CGPoint(x: 24.2, y: 11.0), width: 0.7)
-    ctx.setLineWidth(0.95)
-    ctx.move(to: CGPoint(x: 24.0, y: 12.4))
-    ctx.addLine(to: CGPoint(x: 23.5, y: 14.6))
-    ctx.addLine(to: CGPoint(x: 31.0, y: 14.6))
-    ctx.addLine(to: CGPoint(x: 30.4, y: 12.4))
-    ctx.closePath()
-    ctx.strokePath()
-    for slatX in [25.4, 27.2, 29.0] as [CGFloat] {
-        strokeLine(ctx, CGPoint(x: slatX, y: 12.5), CGPoint(x: slatX, y: 14.5), width: 0.55)
-    }
-    strokeLine(ctx, CGPoint(x: 23.8, y: 13.5), CGPoint(x: 30.7, y: 13.5), width: 0.55)
+    // Long low cargo deck over the 20" rear wheel + diagonal truss + running board.
+    strokeLine(ctx, CGPoint(x: 1.8, y: 10.9), CGPoint(x: 17.2, y: 10.9), width: 1.5)
+    strokeLine(ctx, CGPoint(x: 2.8, y: 10.9), rear, width: 0.95)
+    strokeLine(ctx, CGPoint(x: 11.4, y: 10.9), CGPoint(x: 12.2, y: 5.1), width: 0.95)
+    strokeLine(ctx, CGPoint(x: 11.4, y: 10.9), rear, width: 0.8)
+    strokeLine(ctx, rear, bb, width: 1.25)
+    strokeLine(ctx, CGPoint(x: 4.6, y: 4.6), CGPoint(x: 16.0, y: 4.6), width: 1.1)
 
-    drawDrivetrain(in: ctx, bottomBracket: bb, crankAngle: crankAngle, crankLength: 3.1)
+    // Seat post + saddle.
+    strokeLine(ctx, seatCluster, CGPoint(x: 16.2, y: 14.9), width: 1.0)
+    strokeLine(ctx, CGPoint(x: 14.5, y: 15.2), CGPoint(x: 18.0, y: 15.2), width: 1.5)
+
+    // Upright stem + swept-back commuter handlebar.
+    strokeLine(ctx, headTop, CGPoint(x: 25.6, y: 15.5), width: 1.05)
+    strokeLine(ctx, CGPoint(x: 25.6, y: 15.5), CGPoint(x: 23.3, y: 15.9), width: 1.3)
+
+    drawDrivetrain(in: ctx, bottomBracket: bb, crankAngle: crankAngle, crankLength: 2.85)
 }
 
-/// 7. Tarran T1 Pro — compact monocoque e-cargo bike with matching 20" stout
+/// 5. Tarran T1 Pro — compact monocoque e-cargo bike with matching 20" stout
 /// tyres, KISKA-style rounded EPP front cargo pod, full suspension, integrated
 /// rear MIK rack, cockpit display, and Dynamic Dualdrive landing gear that
 /// deploys automatically when paused.
@@ -1279,9 +1186,9 @@ private func drawTarranT1ProBike(
     // retracted while riding, auto-deployed to the ground when paused.
     let gearX: CGFloat = 22.8
     if landingGearDeployed {
-        strokeLine(ctx, CGPoint(x: gearX, y: 5.6), CGPoint(x: gearX, y: 2.55), width: 1.05)
+        strokeLine(ctx, CGPoint(x: gearX, y: 5.6), CGPoint(x: gearX, y: 2.23), width: 1.05)
         ctx.setLineWidth(0.9)
-        ctx.strokeEllipse(in: CGRect(x: gearX - 1.25, y: 1.3, width: 2.5, height: 2.5))
+        ctx.strokeEllipse(in: CGRect(x: gearX - 1.25, y: 0.98, width: 2.5, height: 2.5))
     } else {
         ctx.fillEllipse(in: CGRect(x: gearX - 0.85, y: 3.9, width: 1.7, height: 1.7))
     }
@@ -1300,7 +1207,98 @@ private func drawTarranT1ProBike(
     drawDrivetrain(in: ctx, bottomBracket: bb, crankAngle: crankAngle, crankLength: 2.8)
 }
 
-// MARK: - Front-Load Cargo Companions
+/// 6. Univega Gran Turismo — 1979 vintage sport-touring bike with long
+/// wheelbase, relaxed angles, drop bars, 700c Pasela-width tyres, hammered
+/// fenders, fluttering safety flag, and Wald basket on a Jack rack.
+private func drawUnivegaGranTurismoBike(in ctx: CGContext, wheelAngle: CGFloat, crankAngle: CGFloat) {
+    let rear = CGPoint(x: 7.1, y: 5.95)
+    let front = CGPoint(x: 27.3, y: 5.95)
+    let bb = CGPoint(x: 15.2, y: 5.9)
+    let seatCluster = CGPoint(x: 12.4, y: 12.8)
+    let headTop = CGPoint(x: 22.6, y: 13.4)
+    let headBot = CGPoint(x: 23.3, y: 11.2)
+
+    // 700c wheels with plush Pasela Protite tyres, leaving room for fender clearance.
+    let wheelR: CGFloat = 4.85
+    let fenderR: CGFloat = 6.35
+    drawWheel(in: ctx, hub: rear, radius: wheelR, tyreWidth: 1.25, angle: wheelAngle)
+    drawWheel(in: ctx, hub: front, radius: wheelR, tyreWidth: 1.25, angle: wheelAngle)
+
+    // Relaxed sport-touring diamond frame.
+    ctx.setLineWidth(1.1)
+    ctx.move(to: rear)
+    ctx.addLine(to: bb)
+    ctx.addLine(to: seatCluster)
+    ctx.addLine(to: rear)
+    ctx.move(to: seatCluster)
+    ctx.addLine(to: headTop)
+    ctx.addLine(to: headBot)
+    ctx.addLine(to: bb)
+    ctx.move(to: headBot)
+    ctx.addLine(to: front)
+    ctx.strokePath()
+
+    // Long seat post and broad touring saddle.
+    strokeLine(ctx, seatCluster, CGPoint(x: 11.4, y: 15.6), width: 0.95)
+    strokeLine(ctx, CGPoint(x: 9.2, y: 15.9), CGPoint(x: 13.4, y: 15.9), width: 1.4)
+
+    // Stem and compact rando-style drop bars positioned behind the front basket.
+    ctx.setLineWidth(0.95)
+    ctx.move(to: headTop)
+    ctx.addLine(to: CGPoint(x: 22.1, y: 15.8))
+    ctx.addLine(to: CGPoint(x: 24.1, y: 15.8))
+    ctx.addArc(center: CGPoint(x: 24.1, y: 14.6), radius: 1.2,
+               startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: true)
+    ctx.addLine(to: CGPoint(x: 23.2, y: 13.4))
+    ctx.strokePath()
+
+    // Hammered fenders hugging both 700c wheels with crisp clearance, Clay's signature touch.
+    ctx.setLineWidth(0.85)
+    ctx.addArc(center: rear, radius: fenderR, startAngle: .pi * 0.12,
+               endAngle: .pi * 0.92, clockwise: false)
+    ctx.strokePath()
+    ctx.addArc(center: front, radius: fenderR, startAngle: .pi * 0.24,
+               endAngle: .pi * 0.96, clockwise: false)
+    ctx.strokePath()
+    // Fender stays down to the axles.
+    strokeLine(ctx, polar(rear, fenderR, .pi * 0.88), rear, width: 0.55)
+    strokeLine(ctx, polar(front, fenderR, .pi * 0.94), front, width: 0.55)
+
+    // Safety flag on a whippy pole off the rear axle, fluttering in the
+    // breeze. Phase is tied to wheelAngle (2 cycles per loop) so the
+    // animation loop stays seamless; when paused it holds its pose.
+    let flutter = sin(wheelAngle * 2)
+    // Pennant trails backward, streaming behind the bike as it rides.
+    let flagTop = CGPoint(x: 4.3 + 0.15 * flutter, y: 16.5)
+    let flagTip = CGPoint(x: 0.6 - 0.3 * flutter, y: 15.65 + 0.45 * cos(wheelAngle * 2))
+    strokeLine(ctx, rear, flagTop, width: 0.6)
+    ctx.move(to: flagTop)
+    ctx.addLine(to: flagTip)
+    ctx.addLine(to: CGPoint(x: 4.6 + 0.1 * flutter, y: 14.6))
+    ctx.closePath()
+    ctx.fillPath()
+
+    // Jack the Front Rack + compact Wald basket: wire trapezoid with vertical
+    // slats sitting cleanly ahead of the drop bars above the front wheel.
+    let rackY: CGFloat = 12.95
+    strokeLine(ctx, CGPoint(x: 25.4, y: rackY), CGPoint(x: 30.3, y: rackY), width: 0.85)
+    strokeLine(ctx, CGPoint(x: 25.8, y: rackY), CGPoint(x: 23.5, y: 11.7), width: 0.65)
+    ctx.setLineWidth(0.85)
+    ctx.move(to: CGPoint(x: 26.0, y: rackY))
+    ctx.addLine(to: CGPoint(x: 25.7, y: 15.25))
+    ctx.addLine(to: CGPoint(x: 30.6, y: 15.25))
+    ctx.addLine(to: CGPoint(x: 30.1, y: rackY))
+    ctx.closePath()
+    ctx.strokePath()
+    for slatX in [27.3, 29.0] as [CGFloat] {
+        strokeLine(ctx, CGPoint(x: slatX, y: rackY + 0.1), CGPoint(x: slatX, y: 15.15), width: 0.5)
+    }
+    strokeLine(ctx, CGPoint(x: 25.85, y: 14.1), CGPoint(x: 30.35, y: 14.1), width: 0.5)
+
+    drawDrivetrain(in: ctx, bottomBracket: bb, crankAngle: crankAngle, crankLength: 2.95)
+}
+
+// MARK: - Cargo & Companions
 
 private func drawCompanion(
     in ctx: CGContext,
@@ -1308,10 +1306,35 @@ private func drawCompanion(
     style: BikeStyle,
     progress: CGFloat
 ) {
-    let isTarran = (style == .tarranT1Pro)
-    let rimY: CGFloat = isTarran ? 12.1 : 11.8
-    let centerX: CGFloat = isTarran ? 25.4 : 24.4
+    if style == .longTailCargo {
+        let deckY: CGFloat = 10.9
+        switch companion {
+        case .none:
+            break
+        case .dog:
+            drawLongTailDeckBasket(in: ctx, left: 3.6, right: 12.2, deckY: deckY, topY: deckY + 1.25)
+            drawDogCompanion(in: ctx, x: 8.1, rimY: deckY + 1.05, progress: progress, includeTail: true)
+        case .cat:
+            drawLongTailDeckBasket(in: ctx, left: 3.6, right: 12.2, deckY: deckY, topY: deckY + 1.25)
+            drawCatCompanion(in: ctx, x: 8.1, rimY: deckY + 0.95, progress: progress)
+        case .dogAndCat:
+            drawLongTailDeckBasket(in: ctx, left: 2.6, right: 13.0, deckY: deckY, topY: deckY + 1.25)
+            drawCatCompanion(in: ctx, x: 5.5, rimY: deckY + 0.95, progress: progress)
+            drawDogCompanion(in: ctx, x: 9.9, rimY: deckY + 0.95, progress: progress, includeTail: false)
+        case .kid:
+            drawLongTailKid(in: ctx, x: 8.0, deckY: deckY, progress: progress)
+        case .groceries:
+            drawLongTailDeckBasket(in: ctx, left: 2.6, right: 12.4, deckY: deckY, topY: deckY + 1.35)
+            drawGroceriesLoad(in: ctx, x: 8.8, baseY: deckY + 0.3, progress: progress, onLongTail: true)
+        case .cargoBoxes:
+            drawCargoBoxesLoad(in: ctx, x: 7.9, baseY: deckY, onLongTail: true)
+        }
+        return
+    }
 
+    // Tarran T1 Pro front cargo pod.
+    let rimY: CGFloat = 12.1
+    let centerX: CGFloat = 25.4
     switch companion {
     case .none:
         break
@@ -1320,12 +1343,111 @@ private func drawCompanion(
     case .cat:
         drawCatCompanion(in: ctx, x: centerX, rimY: rimY, progress: progress)
     case .dogAndCat:
-        let catX: CGFloat = isTarran ? 22.2 : 21.5
-        let dogX: CGFloat = isTarran ? 28.4 : 26.2
-        drawCatCompanion(in: ctx, x: catX, rimY: rimY, progress: progress)
-        drawDogCompanion(in: ctx, x: dogX, rimY: rimY, progress: progress, includeTail: false)
+        drawCatCompanion(in: ctx, x: 22.2, rimY: rimY, progress: progress)
+        drawDogCompanion(in: ctx, x: 28.4, rimY: rimY, progress: progress, includeTail: false)
     case .kid:
         drawKidCompanion(in: ctx, x: centerX, rimY: rimY, progress: progress)
+    case .groceries:
+        drawGroceriesLoad(in: ctx, x: centerX, baseY: rimY - 0.1, progress: progress, onLongTail: false)
+    case .cargoBoxes:
+        drawCargoBoxesLoad(in: ctx, x: centerX, baseY: rimY, onLongTail: false)
+    }
+}
+
+/// Low rear deck basket to ground pets and groceries on the Xtracycle deck.
+private func drawLongTailDeckBasket(
+    in ctx: CGContext,
+    left: CGFloat,
+    right: CGFloat,
+    deckY: CGFloat,
+    topY: CGFloat
+) {
+    ctx.setLineWidth(0.9)
+    ctx.move(to: CGPoint(x: left, y: deckY))
+    ctx.addLine(to: CGPoint(x: left - 0.25, y: topY))
+    ctx.addLine(to: CGPoint(x: right + 0.25, y: topY))
+    ctx.addLine(to: CGPoint(x: right, y: deckY))
+    ctx.strokePath()
+}
+
+/// Helmeted kid seated on the Xtracycle rear deck inside a protective Hooptie rail.
+private func drawLongTailKid(in ctx: CGContext, x: CGFloat, deckY: CGFloat, progress: CGFloat) {
+    ctx.setLineWidth(0.9)
+    ctx.move(to: CGPoint(x: 2.6, y: deckY))
+    ctx.addLine(to: CGPoint(x: 2.6, y: deckY + 2.3))
+    ctx.addLine(to: CGPoint(x: 12.6, y: deckY + 2.3))
+    ctx.addLine(to: CGPoint(x: 13.0, y: deckY))
+    ctx.strokePath()
+
+    drawKidCompanion(in: ctx, x: x, rimY: deckY + 1.05, progress: progress)
+}
+
+/// Paper grocery sack with a baguette and leafy greens peeking out.
+private func drawGroceriesLoad(
+    in ctx: CGContext,
+    x: CGFloat,
+    baseY: CGFloat,
+    progress: CGFloat,
+    onLongTail: Bool
+) {
+    let bob = 0.10 * sin(2 * .pi * progress)
+    let bagH: CGFloat = onLongTail ? 2.55 : 2.25
+
+    ctx.move(to: CGPoint(x: x - 2.1, y: baseY))
+    ctx.addLine(to: CGPoint(x: x - 2.4, y: baseY + bagH))
+    ctx.addLine(to: CGPoint(x: x + 2.2, y: baseY + bagH))
+    ctx.addLine(to: CGPoint(x: x + 1.9, y: baseY))
+    ctx.closePath()
+    ctx.fillPath()
+
+    // Crusty baguette poking diagonally out the right side.
+    strokeLine(
+        ctx,
+        CGPoint(x: x + 0.4, y: baseY + bagH - 0.3),
+        CGPoint(x: x + 2.4, y: baseY + bagH + 1.85 + bob),
+        width: 1.15
+    )
+
+    // Leafy greens fanning out the left side.
+    strokeLine(
+        ctx,
+        CGPoint(x: x - 0.8, y: baseY + bagH - 0.2),
+        CGPoint(x: x - 2.2, y: baseY + bagH + 1.55 + bob * 1.2),
+        width: 0.85
+    )
+    strokeLine(
+        ctx,
+        CGPoint(x: x - 0.35, y: baseY + bagH - 0.1),
+        CGPoint(x: x - 0.85, y: baseY + bagH + 1.75 + bob),
+        width: 0.8
+    )
+
+    if onLongTail {
+        ctx.fill(CGRect(x: x - 5.1, y: baseY + 0.2, width: 2.4, height: 2.1))
+    }
+}
+
+/// Stacked delivery boxes / parcels for cargo hauling.
+private func drawCargoBoxesLoad(
+    in ctx: CGContext,
+    x: CGFloat,
+    baseY: CGFloat,
+    onLongTail: Bool
+) {
+    if onLongTail {
+        ctx.fill(CGRect(x: x - 4.9, y: baseY + 0.3, width: 6.2, height: 2.9))
+        ctx.fill(CGRect(x: x + 1.8, y: baseY + 0.3, width: 3.0, height: 2.4))
+        ctx.fill(CGRect(x: x - 3.6, y: baseY + 3.65, width: 4.1, height: 2.1))
+        strokeLine(
+            ctx,
+            CGPoint(x: x - 5.1, y: baseY + 0.1),
+            CGPoint(x: x - 3.4, y: baseY + 5.65),
+            width: 0.65
+        )
+    } else {
+        ctx.fill(CGRect(x: x - 4.1, y: baseY - 0.2, width: 4.3, height: 3.0))
+        ctx.fill(CGRect(x: x + 0.7, y: baseY - 0.2, width: 3.5, height: 2.2))
+        ctx.fill(CGRect(x: x - 3.2, y: baseY + 3.25, width: 3.3, height: 1.5))
     }
 }
 
@@ -1498,37 +1620,6 @@ private func bellRecipe(for style: BikeStyle) -> (duration: Double, strikes: [Be
             BellStrike(startTime: 0.11, gain: 0.68, attackTime: 0.0015, partials: partials),
         ])
 
-    case .aluminum:
-        // Crisp, glassy machined-alloy "PING~" with a shimmering beat harmonic.
-        let f = 2_780.0
-        return (1.6, [
-            BellStrike(startTime: 0.0, gain: 0.80, attackTime: 0.001, partials: [
-                BellPartial(freq: f * 1.0000, level: 1.00, decay: 2.4),
-                BellPartial(freq: f * 1.0045, level: 0.65, decay: 2.6),
-                BellPartial(freq: f * 2.6200, level: 0.40, decay: 4.5),
-                BellPartial(freq: f * 4.8500, level: 0.20, decay: 7.5),
-                BellPartial(freq: f * 6.1000, level: 0.10, decay: 11.0),
-            ]),
-        ])
-
-    case .frontLoadCargo:
-        // Dutch rotary bakfiets "brrr-ing!" — rapid mechanical striker across twin domes.
-        func dome(_ f: Double) -> [BellPartial] {
-            [
-                BellPartial(freq: f * 1.00, level: 1.00, decay: 3.6),
-                BellPartial(freq: f * 2.74, level: 0.48, decay: 5.8),
-                BellPartial(freq: f * 4.95, level: 0.22, decay: 9.5),
-            ]
-        }
-        let lowDome = dome(1_220.0)
-        let highDome = dome(1_530.0)
-        return (1.45, [
-            BellStrike(startTime: 0.000, gain: 0.62, attackTime: 0.0015, partials: lowDome),
-            BellStrike(startTime: 0.065, gain: 0.68, attackTime: 0.0015, partials: highDome),
-            BellStrike(startTime: 0.130, gain: 0.62, attackTime: 0.0015, partials: lowDome),
-            BellStrike(startTime: 0.195, gain: 0.75, attackTime: 0.0015, partials: highDome),
-        ])
-
     case .longTailCargo:
         // Classic oversized cruiser "DING–DONG!" (C6 -> G#5 major-third twin brass domes).
         func bigDome(_ f: Double) -> [BellPartial] {
@@ -1667,7 +1758,7 @@ func makeBellWAV(for style: BikeStyle) -> Data {
         writeASCII(36, "data")
         writeU32(40, UInt32(pcmBytes))
 
-        let samples = base.advanced(by: 44).assumingMemoryBound(to: Int16.self)
+        let samples = base.advanced(by: 44).bindMemory(to: Int16.self, capacity: count)
         let maxInt16 = Double(Int16.max)
         for n in 0..<count {
             let v = max(-1.0, min(1.0, mix[n] * norm))
@@ -1685,7 +1776,6 @@ let bundleID = Bundle.main.bundleIdentifier ?? "local.bikebar"
 let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
     .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
 if !others.isEmpty {
-    others.first?.activate()
     exit(0)
 }
 
