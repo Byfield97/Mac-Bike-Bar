@@ -15,7 +15,7 @@ fi
 
 swiftc -O -whole-module-optimization -Xlinker -dead_strip \
     BikeBar.swift -o "$APP/Contents/MacOS/BikeBar" \
-    -framework AppKit -framework QuartzCore -framework ServiceManagement
+    -framework AppKit -framework ServiceManagement
 strip -x "$APP/Contents/MacOS/BikeBar"
 
 cat > "$APP/Contents/Info.plist" <<'EOF'
@@ -29,7 +29,7 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.2</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleVersion</key><string>4</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>

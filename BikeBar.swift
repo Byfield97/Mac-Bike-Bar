@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 import ServiceManagement
 
 // BikeBar — a tiny animated bicycle for the macOS menu bar.
@@ -7,16 +6,17 @@ import ServiceManagement
 // Right-click (or control-click): menu with Bicycle Style, Cargo & Companions,
 // Pause/Resume, Mute Bell, Launch at Login, and Quit.
 //
-// Power notes: the animation is a short loop of frames rasterised lazily for
-// the active bicycle style, display scale, and menu bar appearance, then handed
-// directly to Core Animation (CAKeyframeAnimation with discrete keyframes and
-// an explicit frame-rate range). Once committed, BikeBar itself wakes up ~0
-// times/sec while animating — WindowServer swaps the pre-rendered frames on a
-// single CALayer with no offscreen mask pass. The animation halves its rate in
-// Low Power Mode and stops entirely whenever the bike is paused or can't be
-// seen (display asleep, system asleep, screen locked, another user's session,
-// or menu bar hidden in full screen). The bell sound is synthesized lazily on
-// first click.
+// Rendering & power notes: frames are pre-rendered lazily as monochrome
+// template NSImages (`isTemplate = true`) for the active style and display
+// scale, then assigned directly to `statusItem.button.image`. Because AppKit's
+// native NSStatusBarButtonCell renders the template, BikeBar automatically
+// matches system menu bar brightness/vibrancy and fades identically to native
+// icons on inactive monitors in multi-display setups. A coalesced
+// DispatchSourceTimer swaps pre-rendered image refs at 20 FPS (10 FPS in Low
+// Power Mode) and stops completely (0 wakeups/sec) whenever paused, Reduce
+// Motion is enabled, or the menu bar can't be seen (display/system sleep,
+// screen lock, another user's session, or fullscreen). The bell sound is
+// synthesized lazily on first click.
 
 enum BikeStyle: String, CaseIterable {
     case classic = "classic"
@@ -98,9 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var bikeStyle: BikeStyle = .classic
     private var companion: BikeCompanion = .none
-    private let bikeView = BikeView(frame: .zero)
-    private var bikeWidthConstraint: NSLayoutConstraint?
-    private var bikeHeightConstraint: NSLayoutConstraint?
+    private let animator = BikeAnimator()
+    private var buttonWindowObservation: NSKeyValueObservation?
     private weak var observedWindow: NSWindow?
 
     private var paused = false          // toggled by clicking or menu
@@ -141,28 +140,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.target = self
             button.action = #selector(clicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
 
-            // Pre-configure style & companion before attaching so the first window
-            // attach only rasterizes frames once for the saved style.
-            bikeView.configure(style: bikeStyle, companion: companion)
-            bikeView.translatesAutoresizingMaskIntoConstraints = false
-            button.addSubview(bikeView)
+            animator.attach(to: button, style: bikeStyle, companion: companion)
 
-            let widthConstraint = bikeView.widthAnchor.constraint(equalToConstant: bikeStyle.size.width)
-            let heightConstraint = bikeView.heightAnchor.constraint(equalToConstant: bikeStyle.size.height)
-            bikeWidthConstraint = widthConstraint
-            bikeHeightConstraint = heightConstraint
-            NSLayoutConstraint.activate([
-                bikeView.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                bikeView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-                widthConstraint,
-                heightConstraint,
-            ])
-
-            bikeView.onWindowChanged = { [weak self] window in
-                self?.observeOcclusion(of: window)
-            }
             observeOcclusion(of: button.window, updateAnimation: false)
+            buttonWindowObservation = button.observe(\.window, options: [.new]) { [weak self] btn, _ in
+                self?.observeOcclusion(of: btn.window)
+            }
         }
 
         // Stop animating when nobody can see it; halve the rate in Low Power Mode.
@@ -189,6 +175,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(conditionsChanged),
             name: .NSProcessInfoPowerStateDidChange, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
         workspace.addObserver(self, selector: #selector(conditionsChanged),
                               name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
 
@@ -208,11 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.set(style.rawValue, forKey: Self.styleDefaultsKey)
         }
 
-        let targetLength = style.size.width + Self.horizontalPadding
-        statusItem.length = targetLength
-        bikeWidthConstraint?.constant = style.size.width
-        bikeHeightConstraint?.constant = style.size.height
-        bikeView.setStyle(style)
+        statusItem.length = style.size.width + Self.horizontalPadding
+        animator.setStyle(style)
         updateAccessibilityAndTooltip()
     }
 
@@ -276,8 +262,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateAnimation() {
         let shouldRun = !paused && !reduceMotion && screensAwake && systemAwake && sessionActive && !screenLocked && itemVisible
         let fps = lowPowerMode ? lowPowerFramesPerSecond : framesPerSecond
-        bikeView.setAnimation(running: shouldRun, paused: paused || reduceMotion, framesPerSecond: fps)
+        animator.setAnimation(running: shouldRun, paused: paused || reduceMotion, framesPerSecond: fps)
         updateAccessibilityAndTooltip()
+    }
+
+    @objc private func screenParametersChanged() {
+        DispatchQueue.main.async {
+            self.animator.refreshScaleIfNeeded()
+            self.observeOcclusion(of: self.statusItem?.button?.window)
+        }
     }
 
     @objc private func screensDidSleep() {
@@ -458,7 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               chosen != companion else { return }
         companion = chosen
         UserDefaults.standard.set(chosen.rawValue, forKey: Self.companionDefaultsKey)
-        bikeView.setCompanion(chosen)
+        animator.setCompanion(chosen)
         updateAccessibilityAndTooltip()
     }
 
@@ -506,113 +499,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-// MARK: - View & Core Animation
+// MARK: - Template Frame Animator
 
-/// Displays the animated bicycle on a single CALayer with no offscreen mask
-/// pass. Frames are rasterised lazily for only the active bicycle style,
-/// menu bar label color, and display scale factor, then animated entirely
-/// inside Core Animation.
-final class BikeView: NSView {
-    private static let animationKey = "bikeBarFrameLoop"
+/// Renders monochrome template NSImage frames directly onto NSStatusBarButton.image
+/// so AppKit handles system menu-bar vibrancy, exact icon brightness, click
+/// highlighting, and multi-monitor inactive-display dimming natively.
+final class BikeAnimator {
+    private static let templateInkColor = CGColor(gray: 0.0, alpha: 1.0)
 
-    var onWindowChanged: ((NSWindow?) -> Void)?
-
+    private weak var button: NSStatusBarButton?
     private var style: BikeStyle = .classic
     private var companion: BikeCompanion = .none
-    private var frames: [CGImage] = []
+    private var frames: [NSImage] = []
     private var renderedStyle: BikeStyle?
     private var renderedCompanion: BikeCompanion = .none
     private var renderedScale: Int = 0
-    private var renderedColor: CGColor?
-    private var cachedInkColor: CGColor?
     private var deployedGearIndex: Int = -1
-    private var deployedGearImage: CGImage?
+    private var deployedGearImage: NSImage?
 
+    private var timer: DispatchSourceTimer?
     private var isAnimating = false
     private var isUserPaused = false
     private var activeFPS: Double = 0
     private var currentFrameIndex = 0
-    private var animationStartTime: CFTimeInterval = 0
-    private var animationStartIndex = 0
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func makeBackingLayer() -> CALayer {
-        let layer = CALayer()
-        layer.contentsGravity = .center
-        layer.allowsEdgeAntialiasing = false
-        if #available(macOS 10.13, *) {
-            // 8-bit unorm matches the pre-rendered BGRA frames and avoids a
-            // 10-bit/float backing store for a 1-bit-looking menu bar glyph.
-            layer.contentsFormat = .RGBA8Uint
-        }
-        // Disable implicit cross-fades when swapping static frames or resizing.
-        layer.actions = [
-            "contents": NSNull(),
-            "contentsScale": NSNull(),
-            "bounds": NSNull(),
-            "position": NSNull(),
-        ]
-        return layer
-    }
-
-    override func updateLayer() {
-        // While Core Animation owns the layer, touching `contents` every layout
-        // pass only generates extra commits. Rebuild/apply only when the
-        // raster cache is actually stale (appearance, scale, style).
-        refreshFramesPreservingPhase()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        onWindowChanged?(window)
-        refreshFramesPreservingPhase()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        cachedInkColor = nil
-        refreshFramesPreservingPhase()
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        refreshFramesPreservingPhase()
-    }
-
-    // Let clicks fall through to the status bar button.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    /// Sets initial style and companion before the view enters a window so launch
-    /// only rasterizes frames once.
-    func configure(style newStyle: BikeStyle, companion newCompanion: BikeCompanion) {
-        style = newStyle
-        companion = newCompanion
+    func attach(to button: NSStatusBarButton, style: BikeStyle, companion: BikeCompanion) {
+        self.button = button
+        self.style = style
+        self.companion = companion
+        rebuildFramesIfNeeded()
+        displayCurrentFrame()
     }
 
     func setStyle(_ newStyle: BikeStyle) {
         style = newStyle
-        refreshFramesPreservingPhase()
+        if rebuildFramesIfNeeded() {
+            displayCurrentFrame()
+        }
     }
 
     func setCompanion(_ newCompanion: BikeCompanion) {
         companion = newCompanion
-        refreshFramesPreservingPhase()
+        if rebuildFramesIfNeeded() {
+            displayCurrentFrame()
+        }
     }
 
-    private func refreshFramesPreservingPhase() {
-        if isAnimating {
-            currentFrameIndex = currentDisplayedFrameIndex()
-        }
+    func refreshScaleIfNeeded() {
         if rebuildFramesIfNeeded() {
-            applyLayerState(forceRestartAnimation: isAnimating)
+            displayCurrentFrame()
         }
     }
 
@@ -621,139 +556,105 @@ final class BikeView: NSView {
             return
         }
 
-        // Snapshot the current frame index before stopping or changing speed
-        // so pausing and Low Power Mode transitions stay visually seamless.
-        if isAnimating {
-            currentFrameIndex = currentDisplayedFrameIndex()
-        }
-
         isAnimating = running
         isUserPaused = paused
         activeFPS = framesPerSecond
         rebuildFramesIfNeeded()
-        applyLayerState(forceRestartAnimation: running)
+        displayCurrentFrame()
+
+        if running && framesPerSecond > 0 {
+            startTimer(fps: framesPerSecond)
+        } else {
+            stopTimer()
+        }
     }
 
-    private func currentScaleFactor() -> Int {
-        let raw = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    private func targetScaleFactor() -> Int {
+        let maxScreenScale = NSScreen.screens.map(\.backingScaleFactor).max()
+        let raw = maxScreenScale ?? button?.window?.backingScaleFactor ?? 2.0
         return max(1, min(3, Int(raw.rounded())))
     }
 
-    private func resolvedInkColor() -> CGColor {
-        if let cachedInkColor { return cachedInkColor }
-        var resolved: CGColor?
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            resolved = NSColor.labelColor.usingColorSpace(.sRGB)?.cgColor
-                ?? NSColor.labelColor.cgColor
-        }
-        // labelColor is ~85% opaque; force full alpha so large filled areas
-        // (the Tarran cargo box) don't look translucent against the menu bar.
-        let color = (resolved ?? CGColor(gray: 1.0, alpha: 1.0)).copy(alpha: 1.0)
-            ?? CGColor(gray: 1.0, alpha: 1.0)
-        cachedInkColor = color
-        return color
+    private func makeTemplateImage(from cgImage: CGImage, size: NSSize) -> NSImage {
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        rep.size = size
+        let image = NSImage(size: size)
+        image.addRepresentation(rep)
+        image.isTemplate = true
+        return image
     }
 
     @discardableResult
     private func rebuildFramesIfNeeded() -> Bool {
-        let scale = currentScaleFactor()
-        let color = resolvedInkColor()
+        let scale = targetScaleFactor()
         let effectiveCompanion: BikeCompanion = style.supportsCompanion ? companion : .none
         if !frames.isEmpty && style == renderedStyle && effectiveCompanion == renderedCompanion
-            && scale == renderedScale && color == renderedColor {
+            && scale == renderedScale {
             return false
         }
 
-        frames = bicycleFrames(
+        let size = style.size
+        let cgFrames = bicycleFrames(
             style: style,
             companion: effectiveCompanion,
             count: AppDelegate.frameCount,
             scale: scale,
-            color: color
+            color: Self.templateInkColor
         )
+        frames = cgFrames.map { makeTemplateImage(from: $0, size: size) }
         renderedStyle = style
         renderedCompanion = effectiveCompanion
         renderedScale = scale
-        renderedColor = color
         deployedGearIndex = -1
         deployedGearImage = nil
         return true
     }
 
-    private func currentDisplayedFrameIndex() -> Int {
-        guard isAnimating, activeFPS > 0, !frames.isEmpty else { return currentFrameIndex }
-        let elapsed = max(0, CACurrentMediaTime() - animationStartTime)
-        let steps = Int(floor(elapsed * activeFPS))
-        return (animationStartIndex + steps) % frames.count
-    }
-
-    private func applyLayerState(forceRestartAnimation: Bool) {
-        guard let layer = layer, !frames.isEmpty else { return }
-
-        let scale = CGFloat(renderedScale)
-        if layer.contentsScale != scale {
-            layer.contentsScale = scale
-        }
+    private func displayCurrentFrame() {
+        guard let button, !frames.isEmpty else { return }
         let idx = currentFrameIndex % frames.count
 
-        guard isAnimating, activeFPS > 0 else {
-            layer.removeAnimation(forKey: Self.animationKey)
-            if isUserPaused && style.hasLandingGear, let color = renderedColor {
-                if deployedGearIndex != idx || deployedGearImage == nil {
-                    let progress = CGFloat(idx) / CGFloat(frames.count)
-                    let effectiveCompanion: BikeCompanion = style.supportsCompanion ? companion : .none
-                    deployedGearImage = bicycleFrame(
-                        style: style,
-                        companion: effectiveCompanion,
-                        progress: progress,
-                        wheelAngle: -2 * .pi * progress,
-                        crankAngle: -.pi * progress,
-                        scale: renderedScale,
-                        color: color,
-                        landingGearDeployed: true
-                    )
-                    deployedGearIndex = idx
+        if !isAnimating && isUserPaused && style.hasLandingGear {
+            if deployedGearIndex != idx || deployedGearImage == nil {
+                let progress = CGFloat(idx) / CGFloat(frames.count)
+                let effectiveCompanion: BikeCompanion = style.supportsCompanion ? companion : .none
+                if let cg = bicycleFrame(
+                    style: style,
+                    companion: effectiveCompanion,
+                    progress: progress,
+                    wheelAngle: -2 * .pi * progress,
+                    crankAngle: -.pi * progress,
+                    scale: renderedScale,
+                    color: Self.templateInkColor,
+                    landingGearDeployed: true
+                ) {
+                    deployedGearImage = makeTemplateImage(from: cg, size: style.size)
                 }
-                layer.contents = deployedGearImage ?? frames[idx]
-            } else {
-                layer.contents = frames[idx]
+                deployedGearIndex = idx
             }
-            return
-        }
-
-        // Don't stomp `contents` while a discrete keyframe animation is already
-        // driving it — that only produces extra WindowServer commits.
-        if !forceRestartAnimation && layer.animation(forKey: Self.animationKey) != nil {
-            return
-        }
-
-        // Rotate values so the loop resumes seamlessly from the current frame.
-        // 40 image refs is cheaper and more reliable than timeOffset on an
-        // infinite discrete keyframe animation (which can phase-slip on repeat).
-        let orderedFrames: [CGImage]
-        if idx == 0 {
-            orderedFrames = frames
+            button.image = deployedGearImage ?? frames[idx]
         } else {
-            orderedFrames = Array(frames[idx...]) + Array(frames[..<idx])
+            button.image = frames[idx]
         }
+    }
 
-        let anim = CAKeyframeAnimation(keyPath: "contents")
-        anim.values = orderedFrames
-        anim.calculationMode = .discrete
-        anim.duration = Double(frames.count) / activeFPS
-        anim.repeatCount = .infinity
-        anim.isRemovedOnCompletion = false
-        if #available(macOS 12.0, *) {
-            let rate = Float(activeFPS)
-            anim.preferredFrameRateRange = CAFrameRateRange(
-                minimum: rate, maximum: rate, preferred: rate
-            )
+    private func startTimer(fps: Double) {
+        stopTimer()
+        let interval = DispatchTimeInterval.nanoseconds(Int((1_000_000_000.0 / fps).rounded()))
+        let source = DispatchSource.makeTimerSource(queue: .main)
+        source.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(5))
+        source.setEventHandler { [weak self] in
+            guard let self, self.isAnimating, !self.frames.isEmpty else { return }
+            self.currentFrameIndex = (self.currentFrameIndex + 1) % self.frames.count
+            self.button?.image = self.frames[self.currentFrameIndex]
         }
+        source.resume()
+        timer = source
+    }
 
-        animationStartTime = CACurrentMediaTime()
-        animationStartIndex = idx
-        layer.contents = frames[idx]
-        layer.add(anim, forKey: Self.animationKey)
+    private func stopTimer() {
+        timer?.cancel()
+        timer = nil
     }
 }
 
